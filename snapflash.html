@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>SnapFlash - 写真で自動復習単語帳</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tesseract.js (ブラウザ内OCRエンジン) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- Google Fonts: Inter & Noto Sans JP -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', 'Noto Sans JP', sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* カードのフリップ・アニメーション用 */
+    .card-reveal {
+      animation: fadeInScale 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes fadeInScale {
+      from { opacity: 0; transform: translateY(8px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    /* カスタムスクロールバー */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- ヘッダー -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-md mx-auto px-4 h-14 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 bg-indigo-600 rounded-xl flex items-center justify-center text-white font-bold shadow-sm">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+        </div>
+        <h1 class="font-bold text-lg tracking-tight text-slate-900">SnapFlash</h1>
+      </div>
+
+      <!-- すぐテストできるデバッグ/先取り復習スイッチ -->
+      <button id="toggleAllModeBtn" onclick="togglePracticeAllMode()"
+        class="text-xs font-medium px-2.5 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
+        title="明日以降のカードも今すぐテスト表示します">
+        <span id="practiceAllDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+        <span>今すぐ全復習テスト</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- トースト通知エリア (alertの代わり) -->
+  <div id="toastContainer" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-sm px-4 pointer-events-none flex flex-col gap-2"></div>
+
+  <!-- メインコンテンツ -->
+  <main class="flex-1 max-w-md w-full mx-auto px-4 pt-5 pb-24">
+
+    <!-- ==================== TAB 1: 今日の復習 ==================== -->
+    <section id="tab-review" class="space-y-5">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 id="reviewHeading" class="text-xl font-bold text-slate-900">今日の復習</h2>
+          <p id="reviewSubheading" class="text-xs text-slate-500 mt-0.5">日本語を見て英語を思い浮かべよう</p>
+        </div>
+        <span id="dueCountBadge" class="px-3 py-1 bg-indigo-100 text-indigo-700 font-bold text-sm rounded-full">
+          残り 0枚
+        </span>
+      </div>
+
+      <!-- 復習カード表示エリア -->
+      <div id="flashcardArea" class="hidden">
+        <div id="flashcardBox" onclick="revealAnswer()"
+          class="bg-white rounded-3xl shadow-md border border-slate-200/80 p-6 min-h-[290px] flex flex-col justify-between cursor-pointer select-none transition-transform active:scale-[0.99] relative overflow-hidden">
+          
+          <!-- 上部ステージバッジ -->
+          <div class="flex items-center justify-between">
+            <span id="cardStageBadge" class="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+              1日後復習
+            </span>
+            <button onclick="event.stopPropagation(); speakEnglish();" id="speakBtn" class="hidden p-2 text-indigo-600 hover:bg-indigo-50 rounded-full transition-colors" title="英語を発音">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- 問題（日本語） -->
+          <div class="my-6 text-center">
+            <p class="text-xs font-medium text-slate-400 mb-2">日本語の意味</p>
+            <p id="cardJapanese" class="text-2xl sm:text-3xl font-bold text-slate-900 leading-snug break-words">
+              りんご
+            </p>
+          </div>
+
+          <!-- 答え（英語：タップ後に表示） -->
+          <div id="answerContainer" class="border-t border-slate-100 pt-5 text-center">
+            <div id="tapPrompt" class="py-3 text-indigo-600 font-semibold text-sm flex items-center justify-center gap-1.5">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+              </svg>
+              <span>タップして英語の答えを見る</span>
+            </div>
+            <div id="cardEnglish" class="hidden card-reveal text-2xl sm:text-3xl font-bold text-indigo-600 leading-snug break-words">
+              apple
+            </div>
+          </div>
+        </div>
+
+        <!-- アクションボタン -->
+        <div class="mt-5">
+          <!-- 答え表示前 -->
+          <button id="revealBtn" onclick="revealAnswer()"
+            class="w-full py-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold rounded-2xl shadow-sm transition-colors text-base">
+            答えを見る
+          </button>
+
+          <!-- 答え表示後 -->
+          <div id="gradeButtons" class="hidden grid grid-cols-2 gap-3 card-reveal">
+            <button onclick="handleAnswer(false)"
+              class="py-4 bg-white hover:bg-rose-50 text-rose-600 border-2 border-rose-200 font-bold rounded-2xl transition-colors flex flex-col items-center justify-center">
+              <span class="text-base">もう一度</span>
+              <span class="text-[11px] font-normal text-rose-400">今日中に再出題</span>
+            </button>
+            <button onclick="handleAnswer(true)"
+              class="py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl shadow-sm transition-colors flex flex-col items-center justify-center">
+              <span class="text-base">覚えた！</span>
+              <span id="nextScheduleHint" class="text-[11px] font-normal text-emerald-100">次は6日後（計7日後）</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 復習完了・空の状態 -->
+      <div id="emptyReviewState" class="bg-white rounded-3xl border border-slate-200/80 p-8 text-center space-y-4 shadow-sm">
+        <div class="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
+          <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        </div>
+        <div>
+          <h3 class="text-lg font-bold text-slate-900">今日の復習はすべて完了です！</h3>
+          <p class="text-sm text-slate-500 mt-1 leading-relaxed">
+            新しく写真を撮って登録すると、<strong>明日（1日後）</strong>と<strong>7日後</strong>に自動で出題されます。
+          </p>
+        </div>
+        <div class="pt-2 flex flex-col gap-2">
+          <button onclick="switchTab('capture')"
+            class="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl shadow-sm transition-colors flex items-center justify-center gap-2">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+            </svg>
+            <span>写真を撮って問題を追加</span>
+          </button>
+          <button id="emptyTestNowBtn" onclick="togglePracticeAllMode()"
+            class="hidden w-full py-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors">
+            明日以降の予定カードを今すぐ先取りテストする →
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: 撮影・追加 ==================== -->
+    <section id="tab-capture" class="hidden space-y-5">
+      <div>
+        <h2 class="text-xl font-bold text-slate-900">写真から自動登録</h2>
+        <p class="text-xs text-slate-500 mt-0.5">プリントやノートを撮ると英語と日本語を自動で読み取ります</p>
+      </div>
+
+      <!-- カメラ＆画像選択ボタン -->
+      <div class="grid grid-cols-2 gap-3">
+        <!-- カメラ直起動 -->
+        <label class="cursor-pointer bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-2xl p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-colors text-center">
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span class="font-bold text-sm">カメラで撮影</span>
+          <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageUpload(event)">
+        </label>
+
+        <!-- アルバムから選択 -->
+        <label class="cursor-pointer bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 border border-slate-300 rounded-2xl p-4 flex flex-col items-center justify-center gap-2 shadow-sm transition-colors text-center">
+          <svg class="w-7 h-7 text-indigo-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+          </svg>
+          <span class="font-bold text-sm">写真を選択</span>
+          <input type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)">
+        </label>
+      </div>
+
+      <!-- OCR 進行状況バー -->
+      <div id="ocrProgressBox" class="hidden bg-white rounded-2xl p-5 border border-indigo-100 shadow-sm space-y-3">
+        <div class="flex items-center justify-between text-sm">
+          <span id="ocrStatusText" class="font-semibold text-indigo-700 flex items-center gap-2">
+            <svg class="animate-spin h-4 w-4 text-indigo-600" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            文字を読み取り中...
+          </span>
+          <span id="ocrPercent" class="font-bold text-indigo-600">0%</span>
+        </div>
+        <div class="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+          <div id="ocrProgressBar" class="bg-indigo-600 h-2.5 rounded-full transition-all duration-200" style="width: 0%"></div>
+        </div>
+        <p class="text-[11px] text-slate-400">※初回のみ日本語・英語データの読み込みに数秒かかります</p>
+      </div>
+
+      <!-- 撮影画像プレビュー＆生テキスト確認（折りたたみ） -->
+      <div id="rawOcrAccordion" class="hidden bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <button onclick="toggleRawText()" class="w-full px-4 py-3 text-left text-xs font-semibold text-slate-600 flex items-center justify-between hover:bg-slate-50">
+          <span>読み取った原文・画像を確認する</span>
+          <span id="rawArrow">▼</span>
+        </button>
+        <div id="rawOcrContent" class="hidden px-4 pb-4 space-y-3 border-t border-slate-100 pt-3">
+          <img id="previewImg" src="" alt="撮影画像プレビュー" class="max-h-40 rounded-xl mx-auto object-contain border border-slate-200">
+          <textarea id="rawOcrText" rows="4" class="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-700" readonly></textarea>
+        </div>
+      </div>
+
+      <!-- 抽出ペア編集リスト（保存前プレビュー） -->
+      <div class="bg-white rounded-3xl border border-slate-200 p-4 shadow-sm space-y-4">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-sm text-slate-800">登録リスト（確認・修正）</h3>
+          <button onclick="addDraftRow('', '')" class="text-xs font-semibold text-indigo-600 hover:bg-indigo-50 px-2.5 py-1.5 rounded-lg transition-colors">
+            ＋ 手動で1行追加
+          </button>
+        </div>
+
+        <div id="draftList" class="space-y-3">
+          <!-- JSで入力行が追加されます -->
+        </div>
+
+        <button onclick="saveDraftCards()"
+          class="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl shadow-sm transition-colors text-sm flex items-center justify-center gap-2">
+          <span>この内容で単語帳に保存（1日後・7日後に復習）</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 一覧・管理 ==================== -->
+    <section id="tab-list" class="hidden space-y-5">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">登録済みカード一覧</h2>
+          <p id="totalStatsText" class="text-xs text-slate-500 mt-0.5">全 0枚</p>
+        </div>
+        <!-- バックアップボタン -->
+        <div class="flex gap-1.5">
+          <button onclick="exportData()" class="text-xs font-medium px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50">
+            保存出力
+          </button>
+          <label class="cursor-pointer text-xs font-medium px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50">
+            復元
+            <input type="file" accept=".json" class="hidden" onchange="importData(event)">
+          </label>
+        </div>
+      </div>
+
+      <!-- フィルタータブ -->
+      <div class="flex gap-1.5 bg-slate-200/70 p-1 rounded-xl text-xs font-semibold">
+        <button onclick="setListFilter('all')" id="filter-all" class="flex-1 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm">すべて</button>
+        <button onclick="setListFilter('stage1')" id="filter-stage1" class="flex-1 py-1.5 rounded-lg text-slate-600">1日後待ち</button>
+        <button onclick="setListFilter('stage2')" id="filter-stage2" class="flex-1 py-1.5 rounded-lg text-slate-600">7日後待ち</button>
+        <button onclick="setListFilter('mastered')" id="filter-mastered" class="flex-1 py-1.5 rounded-lg text-slate-600">完了</button>
+      </div>
+
+      <!-- カードリストコンテナ -->
+      <div id="allCardsContainer" class="space-y-2.5">
+        <!-- JSで描画 -->
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ボトムナビゲーションバー -->
+  <nav class="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30 pb-safe">
+    <div class="max-w-md mx-auto grid grid-cols-3 h-16">
+      <button onclick="switchTab('review')" id="nav-review" class="flex flex-col items-center justify-center gap-1 text-indigo-600 font-bold relative">
+        <div class="relative">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+          </svg>
+          <span id="navBadge" class="hidden absolute -top-1.5 -right-2.5 bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full">0</span>
+        </div>
+        <span class="text-[11px]">復習する</span>
+      </button>
+
+      <button onclick="switchTab('capture')" id="nav-capture" class="flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-slate-600 font-medium">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+        </svg>
+        <span class="text-[11px]">撮影・追加</span>
+      </button>
+
+      <button onclick="switchTab('list')" id="nav-list" class="flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-slate-600 font-medium">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+        </svg>
+        <span class="text-[11px]">一覧・管理</span>
+      </button>
+    </div>
+  </nav>
+
+  <script>
+    // ==========================================
+    // 状態管理 & 定数
+    // ==========================================
+    const STORAGE_KEY = 'snapflash_cards_v1';
+    let cards = [];
+    let currentTab = 'review';
+    let currentQueue = [];
+    let currentCardIndex = 0;
+    let isAnswerRevealed = false;
+    let practiceAllMode = false; // trueにすると未来予定のカードも今すぐ復習可能
+    let listFilter = 'all';
+
+    // 初期化
+    window.addEventListener('DOMContentLoaded', () => {
+      loadCards();
+      // 初期ドラフト行を1つ用意
+      addDraftRow('', '');
+      refreshReviewQueue();
+      renderAllCardsList();
+    });
+
+    // ==========================================
+    // データ永続化 (localStorage)
+    // ==========================================
+    function loadCards() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        cards = raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        console.error('読み込みエラー:', e);
+        cards = [];
+      }
+    }
+
+    function saveCardsToStorage() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cards));
+      } catch (e) {
+        showToast('保存容量の上限に達しました', 'error');
+      }
+    }
+
+    // 日付計算ヘルパー (YYYY-MM-DD のローカル日付基準で比較しやすくする)
+    function getFutureTimestamp(daysFromNow) {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0); // 当日の0時0分基準
+      d.setDate(d.getDate() + daysFromNow);
+      return d.getTime();
+    }
+
+    function formatDateLabel(timestamp) {
+      if (!timestamp) return '完了';
+      const target = new Date(timestamp);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const diffDays = Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+
+      if (diffDays <= 0) return '今日復習';
+      if (diffDays === 1) return '明日 (1日後)';
+      return `${diffDays}日後 (${target.getMonth() + 1}/${target.getDate()})`;
+    }
+
+    // ==========================================
+    // ナビゲーション & UIヘルパー
+    // ==========================================
+    function switchTab(tabName) {
+      currentTab = tabName;
+      ['review', 'capture', 'list'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tabName);
+        const navBtn = document.getElementById(`nav-${t}`);
+        if (t === tabName) {
+          navBtn.classList.remove('text-slate-400', 'font-medium');
+          navBtn.classList.add('text-indigo-600', 'font-bold');
+        } else {
+          navBtn.classList.add('text-slate-400', 'font-medium');
+          navBtn.classList.remove('text-indigo-600', 'font-bold');
+        }
+      });
+
+      if (tabName === 'review') refreshReviewQueue();
+      if (tabName === 'list') renderAllCardsList();
+    }
+
+    function showToast(message, type = 'success') {
+      const container = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      const bgClass = type === 'error' ? 'bg-rose-600' : 'bg-slate-900';
+      toast.className = `${bgClass} text-white text-xs font-semibold px-4 py-3 rounded-xl shadow-lg text-center transition-opacity duration-300`;
+      toast.textContent = message;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+      }, 2600);
+    }
+
+    // ==========================================
+    // 復習モードのロジック (日本語 -> 英語)
+    // ==========================================
+    function togglePracticeAllMode() {
+      practiceAllMode = !practiceAllMode;
+      const btn = document.getElementById('toggleAllModeBtn');
+      const dot = document.getElementById('practiceAllDot');
+      if (practiceAllMode) {
+        btn.classList.replace('bg-slate-100', 'bg-indigo-100');
+        btn.classList.replace('text-slate-600', 'text-indigo-700');
+        btn.classList.replace('border-slate-200', 'border-indigo-300');
+        dot.classList.replace('bg-slate-400', 'bg-indigo-600');
+        showToast('テストモードON：明日以降のカードも出題します');
+      } else {
+        btn.classList.replace('bg-indigo-100', 'bg-slate-100');
+        btn.classList.replace('text-indigo-700', 'text-slate-600');
+        btn.classList.replace('border-indigo-300', 'border-slate-200');
+        dot.classList.replace('bg-indigo-600', 'bg-slate-400');
+        showToast('通常モード：今日が復習日のカードのみ出題');
+      }
+      refreshReviewQueue();
+    }
+
+    function refreshReviewQueue() {
+      const now = Date.now();
+      // stage 1 (1日後) または stage 2 (7日後) の未完了カード抽出
+      const dueCards = cards.filter(c => {
+        if (c.stage >= 3) return false;
+        if (practiceAllMode) return true;
+        return c.nextReviewDate <= now;
+      });
+
+      currentQueue = [...dueCards];
+      currentCardIndex = 0;
+
+      // バッジ更新
+      const badge = document.getElementById('dueCountBadge');
+      const navBadge = document.getElementById('navBadge');
+      badge.textContent = `残り ${currentQueue.length}枚`;
+      if (currentQueue.length > 0) {
+        navBadge.textContent = currentQueue.length;
+        navBadge.classList.remove('hidden');
+      } else {
+        navBadge.classList.add('hidden');
+      }
+
+      // 見出し更新
+      document.getElementById('reviewHeading').textContent = practiceAllMode ? '全カード先取りテスト' : '今日の復習';
+
+      renderCurrentFlashcard();
+    }
+
+    function renderCurrentFlashcard() {
+      const flashcardArea = document.getElementById('flashcardArea');
+      const emptyState = document.getElementById('emptyReviewState');
+      const emptyTestNowBtn = document.getElementById('emptyTestNowBtn');
+
+      if (currentQueue.length === 0) {
+        flashcardArea.classList.add('hidden');
+        emptyState.classList.remove('hidden');
+        // 未完了カードが1枚でもあれば「先取りテスト」ボタンを表示
+        const hasPending = cards.some(c => c.stage < 3);
+        emptyTestNowBtn.classList.toggle('hidden', !hasPending || practiceAllMode);
+        return;
+      }
+
+      flashcardArea.classList.remove('hidden');
+      emptyState.classList.add('hidden');
+
+      const card = currentQueue[currentCardIndex];
+      isAnswerRevealed = false;
+
+      // ステージ表示
+      const stageBadge = document.getElementById('cardStageBadge');
+      const nextHint = document.getElementById('nextScheduleHint');
+      if (card.stage === 1) {
+        stageBadge.textContent = 'STEP 1：1日後チェック';
+        stageBadge.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800';
+        nextHint.textContent = '次は6日後（計7日後）に復習';
+      } else {
+        stageBadge.textContent = 'STEP 2：7日後チェック';
+        stageBadge.className = 'text-xs font-semibold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-800';
+        nextHint.textContent = '定着完了としてマーク';
+      }
+
+      // テキストセット
+      document.getElementById('cardJapanese').textContent = card.japanese;
+      document.getElementById('cardEnglish').textContent = card.english;
+
+      // 答えを隠す状態にリセット
+      document.getElementById('tapPrompt').classList.remove('hidden');
+      document.getElementById('cardEnglish').classList.add('hidden');
+      document.getElementById('speakBtn').classList.add('hidden');
+      document.getElementById('revealBtn').classList.remove('hidden');
+      document.getElementById('gradeButtons').classList.add('hidden');
+    }
+
+    function revealAnswer() {
+      if (isAnswerRevealed || currentQueue.length === 0) return;
+      isAnswerRevealed = true;
+
+      document.getElementById('tapPrompt').classList.add('hidden');
+      document.getElementById('cardEnglish').classList.remove('hidden');
+      document.getElementById('speakBtn').classList.remove('hidden');
+      document.getElementById('revealBtn').classList.add('hidden');
+      document.getElementById('gradeButtons').classList.remove('hidden');
+    }
+
+    function handleAnswer(remembered) {
+      const card = currentQueue[currentCardIndex];
+      if (!card) return;
+
+      if (remembered) {
+        // 元の配列データを更新
+        const target = cards.find(c => c.id === card.id);
+        if (target) {
+          if (target.stage === 1) {
+            // 1日後復習クリア -> 7日後復習（今から6日後）へ進める
+            target.stage = 2;
+            target.nextReviewDate = getFutureTimestamp(6);
+            showToast('クリア！次は7日後に出題します');
+          } else {
+            // 7日後復習クリア -> 習得完了
+            target.stage = 3;
+            target.nextReviewDate = null;
+            showToast('おめでとう！この単語をマスターしました');
+          }
+          saveCardsToStorage();
+        }
+        // 現在のキューから削除
+        currentQueue.splice(currentCardIndex, 1);
+      } else {
+        // もう一度：キューの最後に回す
+        const retryCard = currentQueue.splice(currentCardIndex, 1)[0];
+        currentQueue.push(retryCard);
+        showToast('あとでもう一度出題します');
+      }
+
+      if (currentCardIndex >= currentQueue.length) {
+        currentCardIndex = 0;
+      }
+
+      document.getElementById('dueCountBadge').textContent = `残り ${currentQueue.length}枚`;
+      const navBadge = document.getElementById('navBadge');
+      if (currentQueue.length > 0) {
+        navBadge.textContent = currentQueue.length;
+      } else {
+        navBadge.classList.add('hidden');
+      }
+
+      renderCurrentFlashcard();
+    }
+
+    // ブラウザ標準の音声合成で英語を発音
+    function speakEnglish() {
+      if (!('speechSynthesis' in window) || currentQueue.length === 0) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(currentQueue[currentCardIndex].english);
+      utter.lang = 'en-US';
+      utter.rate = 0.95;
+      window.speechSynthesis.speak(utter);
+    }
+
+    // ==========================================
+    // カメラ撮影・OCR (Tesseract.js) & 英語/日本語分離
+    // ==========================================
+    async function handleImageUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      // プレビュー画像表示
+      const previewImg = document.getElementById('previewImg');
+      previewImg.src = URL.createObjectURL(file);
+      document.getElementById('rawOcrAccordion').classList.remove('hidden');
+
+      const progressBox = document.getElementById('ocrProgressBox');
+      const progressBar = document.getElementById('ocrProgressBar');
+      const percentText = document.getElementById('ocrPercent');
+      const statusText = document.getElementById('ocrStatusText');
+
+      progressBox.classList.remove('hidden');
+      progressBar.style.width = '5%';
+      percentText.textContent = '5%';
+
+      try {
+        // Tesseract.js で英語+日本語を同時認識
+        const worker = await Tesseract.createWorker(['eng', 'jpn'], 1, {
+          logger: m => {
+            if (m.status === 'recognizing text') {
+              const p = Math.round(m.progress * 100);
+              progressBar.style.width = `${p}%`;
+              percentText.textContent = `${p}%`;
+              statusText.lastChild.textContent = ' 文字を解析中...';
+            } else if (m.status === 'loading language traineddata') {
+              statusText.lastChild.textContent = ' 辞書データ準備中...';
+            }
+          }
+        });
+
+        const { data: { text } } = await worker.recognize(file);
+        await worker.terminate();
+
+        progressBox.classList.add('hidden');
+        document.getElementById('rawOcrText').value = text;
+
+        // 認識テキストから「英語」と「日本語」のペアを自動推測
+        const pairs = parseEnglishJapanesePairs(text);
+        const draftList = document.getElementById('draftList');
+        draftList.innerHTML = '';
+
+        if (pairs.length > 0) {
+          pairs.forEach(p => addDraftRow(p.japanese, p.english));
+          showToast(`${pairs.length}件のペアを自動抽出しました！`);
+        } else {
+          addDraftRow('', '');
+          showToast('自動ペア分けできませんでした。原文を見ながら調整してください', 'error');
+          // 原文アコーディオンを自動で開く
+          document.getElementById('rawOcrContent').classList.remove('hidden');
+        }
+
+      } catch (err) {
+        console.error(err);
+        progressBox.classList.add('hidden');
+        showToast('文字認識に失敗しました。明るい場所で撮り直してください', 'error');
+      } finally {
+        event.target.value = ''; // 同じ写真を再選択できるようにリセット
+      }
+    }
+
+    /**
+     * OCR結果のテキストから「英語」と「日本語」のペアを自動判定するロジック
+     * パターン1: 同じ行に英語と日本語が混在 (例: "apple りんご" / "take care of 〜の世話をする")
+     * パターン2: 英語の行の次の行に日本語がある (例: 1行目 "apple" / 2行目 "りんご")
+     */
+    function parseEnglishJapanesePairs(rawText) {
+      const lines = rawText
+        .split('\n')
+        .map(l => l.replace(/^[0-9０-９]+[\.\)\]:：\s]+/, '').trim()) // 行頭の番号などを除去
+        .filter(l => l.length >= 2);
+
+      const hasJapanese = str => /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(str);
+      const hasEnglish = str => /[a-zA-Z]{2,}/.test(str);
+
+      const results = [];
+      let pendingEnglish = null;
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const jpn = hasJapanese(line);
+        const eng = hasEnglish(line);
+
+        if (eng && jpn) {
+          // 1行の中に英語と日本語の両方がある場合、最初の日本語文字の位置で分割
+          const firstJpnIdx = line.search(/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF（(「【]/);
+          if (firstJpnIdx > 1) {
+            const engPart = line.slice(0, firstJpnIdx).trim();
+            const jpnPart = line.slice(firstJpnIdx).trim();
+            if (engPart && jpnPart) {
+              results.push({ english: engPart, japanese: jpnPart });
+              pendingEnglish = null;
+              continue;
+            }
+          }
+        }
+
+        if (eng && !jpn) {
+          // 英語のみの行
+          pendingEnglish = line;
+        } else if (jpn && pendingEnglish) {
+          // 直前が英語行で、今回が日本語行ならペア成立
+          results.push({ english: pendingEnglish, japanese: line });
+          pendingEnglish = null;
+        }
+      }
+
+      return results;
+    }
+
+    function toggleRawText() {
+      const content = document.getElementById('rawOcrContent');
+      const arrow = document.getElementById('rawArrow');
+      const isHidden = content.classList.toggle('hidden');
+      arrow.textContent = isHidden ? '▼' : '▲';
+    }
+
+    // ドラフト編集行の追加
+    function addDraftRow(japanese = '', english = '') {
+      const draftList = document.getElementById('draftList');
+      const row = document.createElement('div');
+      row.className = 'draft-row bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2 relative';
+      row.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold text-slate-400">問題（日本語）＆ 答え（英語）</span>
+          <button onclick="this.closest('.draft-row').remove()" class="text-slate-400 hover:text-rose-500 p-1" title="この行を削除">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <input type="text" placeholder="日本語（出題時に表示）例：〜に頼る" value="${escapeHtml(japanese)}"
+          class="draft-jpn w-full text-sm bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-indigo-500">
+        <input type="text" placeholder="英語（答え合わせ）例：depend on" value="${escapeHtml(english)}"
+          class="draft-eng w-full text-sm font-semibold text-indigo-700 bg-white border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-indigo-500">
+      `;
+      draftList.appendChild(row);
+    }
+
+    function saveDraftCards() {
+      const rows = document.querySelectorAll('.draft-row');
+      let addedCount = 0;
+      const tomorrowTs = getFutureTimestamp(1); // 最初は「1日後（明日）」にセット
+
+      rows.forEach(row => {
+        const jpn = row.querySelector('.draft-jpn').value.trim();
+        const eng = row.querySelector('.draft-eng').value.trim();
+        if (jpn && eng) {
+          cards.unshift({
+            id: 'card_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+            japanese: jpn,
+            english: eng,
+            stage: 1, // 1: 1日後復習待ち, 2: 7日後復習待ち, 3: 習得完了
+            createdAt: Date.now(),
+            nextReviewDate: tomorrowTs
+          });
+          addedCount++;
+        }
+      });
+
+      if (addedCount === 0) {
+        showToast('日本語と英語の両方を入力してください', 'error');
+        return;
+      }
+
+      saveCardsToStorage();
+      document.getElementById('draftList').innerHTML = '';
+      addDraftRow('', '');
+      showToast(`${addedCount}枚登録しました！明日と7日後に復習できます`);
+      switchTab('review');
+    }
+
+    // ==========================================
+    // 一覧・管理・バックアップ機能
+    // ==========================================
+    function setListFilter(filter) {
+      listFilter = filter;
+      ['all', 'stage1', 'stage2', 'mastered'].forEach(f => {
+        const btn = document.getElementById(`filter-${f}`);
+        if (f === filter) {
+          btn.className = 'flex-1 py-1.5 rounded-lg bg-white text-slate-900 shadow-sm';
+        } else {
+          btn.className = 'flex-1 py-1.5 rounded-lg text-slate-600';
+        }
+      });
+      renderAllCardsList();
+    }
+
+    function renderAllCardsList() {
+      const container = document.getElementById('allCardsContainer');
+      document.getElementById('totalStatsText').textContent = `全 ${cards.length}枚 登録済み`;
+
+      const filtered = cards.filter(c => {
+        if (listFilter === 'stage1') return c.stage === 1;
+        if (listFilter === 'stage2') return c.stage === 2;
+        if (listFilter === 'mastered') return c.stage === 3;
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-400">
+            該当するカードがありません
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = filtered.map(c => {
+        let badgeHtml = '';
+        if (c.stage === 1) {
+          badgeHtml = `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">${formatDateLabel(c.nextReviewDate)}</span>`;
+        } else if (c.stage === 2) {
+          badgeHtml = `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800">${formatDateLabel(c.nextReviewDate)}</span>`;
+        } else {
+          badgeHtml = `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700">習得完了</span>`;
+        }
+
+        return `
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex items-center justify-between gap-3 shadow-sm">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2 mb-1">
+                ${badgeHtml}
+              </div>
+              <p class="font-bold text-sm text-slate-900 truncate">${escapeHtml(c.japanese)}</p>
+              <p class="text-xs font-medium text-indigo-600 truncate mt-0.5">${escapeHtml(c.english)}</p>
+            </div>
+            <button onclick="deleteCard('${c.id}')" class="p-2 text-slate-300 hover:text-rose-500 rounded-xl transition-colors" title="削除">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function deleteCard(id) {
+      cards = cards.filter(c => c.id !== id);
+      saveCardsToStorage();
+      renderAllCardsList();
+      refreshReviewQueue();
+      showToast('カードを削除しました');
+    }
+
+    function exportData() {
+      const blob = new Blob([JSON.stringify(cards, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `snapflash_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('バックアップファイルを保存しました');
+    }
+
+    function importData(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        try {
+          const imported = JSON.parse(e.target.result);
+          if (Array.isArray(imported)) {
+            cards = imported;
+            saveCardsToStorage();
+            renderAllCardsList();
+            refreshReviewQueue();
+            showToast(`${cards.length}枚のデータを復元しました`);
+          }
+        } catch {
+          showToast('ファイルの読み込みに失敗しました', 'error');
+        }
+      };
+      reader.readAsText(file);
+      event.target.value = '';
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+  </script>
+</body>
+</html>
